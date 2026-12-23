@@ -1,0 +1,798 @@
+<!DOCTYPE html>
+<html lang="tr">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no" />
+  <title>Ay Işığında Göl Lotusu - diamondart.dev</title>
+  <style>
+    * { box-sizing: border-box; margin: 0; padding: 0; -webkit-tap-highlight-color: transparent; }
+    html, body {
+      width: 100%;
+      height: 100%;
+      background: #000000;
+      display: flex;
+      align-items: center;
+      justify-content: center;
+      overflow: hidden;
+      font-family: Consolas, "JetBrains Mono", "Courier New", monospace;
+      user-select: none;
+    }
+    canvas {
+      display: block;
+      width: 100%;
+      height: 100%;
+      object-fit: contain;
+    }
+    #controls {
+      position: fixed;
+      bottom: 18px;
+      right: 18px;
+      display: flex;
+      gap: 8px;
+      z-index: 10;
+    }
+    button {
+      background: rgba(255, 200, 215, 0.10);
+      color: rgba(242, 218, 228, 0.85);
+      border: 1px solid rgba(255, 190, 210, 0.25);
+      padding: 6px 13px;
+      border-radius: 999px;
+      font-family: inherit;
+      font-size: 11px;
+      cursor: pointer;
+      backdrop-filter: blur(6px);
+      transition: background 0.2s ease, transform 0.15s ease;
+    }
+    button:active {
+      background: rgba(255, 150, 185, 0.32);
+      transform: scale(0.95);
+    }
+  </style>
+</head>
+<body>
+  <canvas id="c"></canvas>
+  <div id="controls">
+    <button id="replay">↺ Açılış</button>
+    <button id="save">PNG</button>
+  </div>
+
+  <script>
+    const canvas = document.getElementById("c");
+    const ctx = canvas.getContext("2d", { alpha: false });
+
+    const W = 680;
+    const H = 1208;
+    canvas.width = W;
+    canvas.height = H;
+
+    const CELL_W = 4;
+    const CELL_H = 5;
+    const COLS = Math.floor(W / CELL_W);
+    const ROWS = Math.floor(H / CELL_H);
+
+    const TAU = Math.PI * 2;
+
+    function smoothstep(lo, hi, x) {
+      const t = Math.max(0, Math.min(1, (x - lo) / (hi - lo)));
+      return t * t * (3 - 2 * t);
+    }
+
+    function easeOutQuart(x) {
+      const t = Math.max(0, Math.min(1, x));
+      return 1 - Math.pow(1 - t, 4);
+    }
+
+    function mixRGB(c1, c2, t) {
+      const k = Math.max(0, Math.min(1, t));
+      return [
+        Math.round(c1[0] + (c2[0] - c1[0]) * k),
+        Math.round(c1[1] + (c2[1] - c1[1]) * k),
+        Math.round(c1[2] + (c2[2] - c1[2]) * k)
+      ];
+    }
+
+    function multiStop(stops, t) {
+      const k = Math.max(0, Math.min(1, t));
+      for (let i = 0; i < stops.length - 1; i++) {
+        const [p0, c0] = stops[i];
+        const [p1, c1] = stops[i + 1];
+        if (k >= p0 && k <= p1) {
+          return mixRGB(c0, c1, (k - p0) / (p1 - p0 || 1));
+        }
+      }
+      return stops[stops.length - 1][1];
+    }
+
+    const WORDS = {
+      petal:  "lotuspetalbloompink",
+      pollen: "*.:o",
+      leaf:   "lotusleafpad",
+      reed:   "reedgrasslake",
+      water:  "~-.:ripplelake",
+      moon:   "moonlight",
+      spark:  "*+·"
+    };
+
+    const KIND_WORDS = [
+      " ",
+      WORDS.petal,
+      WORDS.pollen,
+      WORDS.leaf,
+      WORDS.water,
+      WORDS.moon,
+      WORDS.spark,
+      WORDS.reed
+    ];
+
+    function mulberry32(seed) {
+      let a = seed >>> 0;
+      return function () {
+        a |= 0;
+        a = (a + 0x6D2B79F5) | 0;
+        let t = Math.imul(a ^ (a >>> 15), 1 | a);
+        t = (t + Math.imul(t ^ (t >>> 7), 61 | t)) ^ t;
+        return ((t ^ (t >>> 14)) >>> 0) / 4294967296;
+      };
+    }
+    const rng = mulberry32(23);
+
+    const bgCanvas = document.createElement("canvas");
+    bgCanvas.width = COLS;
+    bgCanvas.height = ROWS;
+    const bgCtx = bgCanvas.getContext("2d");
+    const bgImg = bgCtx.createImageData(COLS, ROWS);
+    const bgData = bgImg.data;
+    const bgKind = new Uint8Array(COLS * ROWS);
+
+    const MOON_CX = COLS * 0.35;
+    const MOON_CY = ROWS * 0.215;
+    const MOON_R = 34.5;
+    const HORIZON_Y = Math.round(ROWS * 0.47);
+
+    const LOTUS_CX = COLS * 0.53;
+    const LOTUS_CY = ROWS * 0.68;
+
+    const moonWaves = Array.from({ length: 8 }, () => [rng() * TAU, rng() * TAU]);
+    const craters = [
+      { cx: -0.32, cy: -0.22, r: 0.24, dark: 0.55 },
+      { cx:  0.14, cy: -0.28, r: 0.18, dark: 0.48 },
+      { cx:  0.34, cy: -0.05, r: 0.21, dark: 0.52 },
+      { cx: -0.45, cy:  0.12, r: 0.26, dark: 0.46 },
+      { cx:  0.22, cy:  0.22, r: 0.15, dark: 0.42 },
+      { cx: -0.10, cy:  0.54, r: 0.08, dark: -0.42, ray: true }
+    ];
+
+    // Aydan lotusa inen yumuşak ay ışığı huzmesi (beam) hesabı için vektör
+    const BEAM_DX = LOTUS_CX - MOON_CX;
+    const BEAM_DY = LOTUS_CY - MOON_CY;
+    const BEAM_LEN = Math.hypot(BEAM_DX, BEAM_DY) || 1;
+    const BEAM_UX = BEAM_DX / BEAM_LEN;
+    const BEAM_UY = BEAM_DY / BEAM_LEN;
+
+    // 3 Kademeli Işık Dengesi:
+    // 1. Genel Sahne (Gökyüzü, göl, kıyılar): Dengeli loş gece atmosferi
+    // 2. Aydan Lotusa Düşen Işık & Lotus Çiçeği: Genel sahneden belirgin şekilde parlak
+    // 3. Dolunay: Sahnedeki en parlak ışık kaynağı (ama krater detayları okunur)
+    for (let r = 0; r < ROWS; r++) {
+      for (let c = 0; c < COLS; c++) {
+        const idx = r * COLS + c;
+        const p = idx * 4;
+
+        const dx = (c - MOON_CX) / MOON_R;
+        const dy = ((r - MOON_CY) * (CELL_H / CELL_W)) / MOON_R;
+        const dist = Math.hypot(dx, dy);
+
+        let rr = 0, gg = 0, bb = 0;
+
+        // Aydan lotusa doğru süzülen diyagonal ay ışığı huzmesi
+        const relX = c - MOON_CX;
+        const relY = r - MOON_CY;
+        const alongBeam = relX * BEAM_UX + relY * BEAM_UY;
+        const perpBeam = Math.abs(-relX * BEAM_UY + relY * BEAM_UX);
+        const beamT = alongBeam / BEAM_LEN; // 0 (ay) -> 1 (lotus)
+        const beamWidth = 18 + Math.max(0, beamT) * 34;
+        const moonBeam = beamT > 0.05 && beamT < 1.25
+          ? Math.exp(-Math.pow(perpBeam / beamWidth, 2)) * smoothstep(0.05, 0.25, beamT) * smoothstep(1.25, 0.70, beamT)
+          : 0;
+
+        // 1. LOŞ GECE GÖKYÜZÜ
+        if (r < HORIZON_Y) {
+          const skyY = r / HORIZON_Y;
+          const baseSky = mixRGB([7, 9, 18], [21, 18, 32], smoothstep(0.10, 1.0, skyY));
+          rr += baseSky[0];
+          gg += baseSky[1];
+          bb += baseSky[2];
+
+          const ambientMoon = 0.15 * Math.exp(-dist * 0.50) + 0.07 * Math.exp(-Math.pow((c - MOON_CX) / (COLS * 0.55), 2)) * skyY;
+          rr += 205 * ambientMoon;
+          gg += 156 * ambientMoon;
+          bb += 184 * ambientMoon;
+
+          const cloudNoise =
+            Math.sin(c * 0.048 + r * 0.09 + 0.8 * Math.sin(c * 0.022 - r * 0.05)) +
+            0.55 * Math.cos(c * 0.095 - r * 0.14 + 1.4);
+          const cloudMask = smoothstep(0.36, 1.36, cloudNoise) * smoothstep(0.08, 0.85, skyY) * Math.exp(-dist * 0.35);
+          rr += 74 * cloudMask;
+          gg += 56 * cloudMask;
+          bb += 72 * cloudMask;
+        }
+
+        // 2. DOLUNAY (Sahnenin en parlak öğesi - krater ve deniz detayları korunmuş)
+        if (dist <= 1.08 && r <= HORIZON_Y + 2) {
+          const innerCorona = 0.30 * Math.exp(-Math.max(dist - 0.94, 0) / 0.18);
+          const outerCorona = 0.15 * Math.exp(-Math.max(dist - 0.90, 0) / 0.65);
+          rr += 245 * innerCorona + 215 * outerCorona;
+          gg += 192 * innerCorona + 152 * outerCorona;
+          bb += 202 * innerCorona + 174 * outerCorona;
+
+          if (dist <= 1.015) {
+            const depth = Math.sqrt(Math.max(0, 1 - Math.min(1, dist * dist)));
+            const u = dx / (0.62 + 0.38 * depth);
+            const v = dy / (0.62 + 0.38 * depth);
+
+            let relief = 0;
+            const freqs = [2.1, 4.3, 8.6, 15.0];
+            for (let f = 0; f < freqs.length; f++) {
+              const w = moonWaves[f];
+              relief += (0.48 / (f + 1)) * Math.sin(freqs[f] * (u * 1.3 + v * 0.8) + w[0] + 1.15 * Math.sin(freqs[f] * v + w[1]));
+            }
+
+            let mariaMask = smoothstep(-0.15, 0.78, relief) * 0.45;
+            let tychoRays = 0;
+            for (const cr of craters) {
+              const cd = Math.hypot(u - cr.cx, v - cr.cy);
+              const basin = smoothstep(cr.r * 1.25, cr.r * 0.25, cd);
+              const rimRing = Math.exp(-Math.pow((cd - cr.r) / (cr.r * 0.18), 2)) * 0.25;
+              mariaMask += cr.dark * basin - rimRing;
+              if (cr.ray && cd > 0.04) {
+                const rayAng = Math.atan2(v - cr.cy, u - cr.cx);
+                const spokes = Math.pow(Math.max(0, Math.cos(rayAng * 7 + 0.4) * Math.sin(rayAng * 5 - 0.2)), 4);
+                tychoRays += spokes * smoothstep(0.65, 0.06, cd) * 0.38;
+              }
+            }
+            mariaMask = Math.max(0, Math.min(1, mariaMask));
+
+            const highlandCol = [255, 232, 218];
+            const mariaCol    = [142, 102, 122];
+            let moonRgb = mixRGB(highlandCol, mariaCol, mariaMask * 0.80);
+            moonRgb = mixRGB(moonRgb, [255, 248, 244], tychoRays);
+
+            const sphereShade = (0.66 + 0.34 * depth) * (1.0 - 0.15 * (dx * 0.7 + dy * 0.7));
+            const limbGlow = Math.exp(-Math.pow((1.0 - dist) / 0.055, 2)) * smoothstep(-0.5, 0.8, -(dx + dy)) * 0.22;
+
+            const edgeAlpha = smoothstep(1.015, 0.94, dist);
+            const finalR = moonRgb[0] * sphereShade + 255 * limbGlow;
+            const finalG = moonRgb[1] * sphereShade + 236 * limbGlow;
+            const finalB = moonRgb[2] * sphereShade + 232 * limbGlow;
+
+            rr = rr * (1 - edgeAlpha) + finalR * edgeAlpha;
+            gg = gg * (1 - edgeAlpha) + finalG * edgeAlpha;
+            bb = bb * (1 - edgeAlpha) + finalB * edgeAlpha;
+            if (edgeAlpha > 0.38) bgKind[idx] = 1;
+          }
+        }
+
+        // Uzak karşı kıyı tepeleri
+        const shoreH = 3.4 + 2.4 * Math.sin(c * 0.040 + 0.5) + 1.5 * Math.cos(c * 0.105);
+        if (r >= HORIZON_Y - shoreH && r < HORIZON_Y) {
+          rr = 11;
+          gg = 13;
+          bb = 20;
+          bgKind[idx] = 3;
+        }
+
+        // 3. LOŞ GECE GÖLÜ & AY YAKAMOZU
+        if (r >= HORIZON_Y) {
+          const wy = (r - HORIZON_Y) / (ROWS - HORIZON_Y);
+          const perspFreq = 20 + wy * 72;
+          const wave1 = Math.sin(wy * perspFreq + Math.sin(c * 0.15 + wy * 5.0) * 2.2);
+          const wave2 = Math.cos(wy * (perspFreq * 1.65) - Math.cos(c * 0.23) * 1.6);
+          const ripple = Math.pow(Math.max(0, 0.5 + 0.32 * wave1 + 0.18 * wave2), 2.0);
+
+          const mirrorHalfW = 13 + wy * 34;
+          const mirrorDx = (c - MOON_CX) / mirrorHalfW;
+          const shimmerPath = Math.exp(-mirrorDx * mirrorDx * 1.28);
+
+          const baseWater = mixRGB([7, 13, 22], [13, 25, 32], wy * 0.75);
+          const glints = (0.032 + 0.26 * shimmerPath) * ripple * smoothstep(0.0, 0.05, wy);
+          const waveHighlight = 0.042 * ripple * (0.3 + 0.7 * wy);
+
+          rr = baseWater[0] + 225 * glints + 46 * waveHighlight;
+          gg = baseWater[1] + 172 * glints + 55 * waveHighlight;
+          bb = baseWater[2] + 190 * glints + 70 * waveHighlight;
+
+          if (glints > 0.030 || waveHighlight > 0.020) bgKind[idx] = 2;
+        }
+
+        // Aydan lotusa inen yumuşak ay ışığı huzmesini ekle
+        if (moonBeam > 0.01 && dist > 1.0) {
+          rr += 52 * moonBeam;
+          gg += 38 * moonBeam;
+          bb += 46 * moonBeam;
+        }
+
+        bgData[p] = Math.min(255, Math.round(rr));
+        bgData[p + 1] = Math.min(255, Math.round(gg));
+        bgData[p + 2] = Math.min(255, Math.round(bb));
+        bgData[p + 3] = 255;
+      }
+    }
+    bgCtx.putImageData(bgImg, 0, 0);
+
+    // LOTUS ÇİÇEĞİ & NİLÜFER YAPRAKLARI
+    const LOTUS_SCALE = 0.76;
+    const VIEW_TILT = 0.52;
+
+    function projectLotus(wx, wy, wz) {
+      const sx = wx * LOTUS_SCALE;
+      const sy = (wy * Math.sin(VIEW_TILT) - wz * Math.cos(VIEW_TILT)) * LOTUS_SCALE;
+      const depth = (wy * Math.cos(VIEW_TILT) + wz * Math.sin(VIEW_TILT)) * LOTUS_SCALE;
+      const persp = 270 / (270 - depth);
+      return {
+        col: LOTUS_CX + sx * persp,
+        row: LOTUS_CY + sy * persp * (CELL_W / CELL_H),
+        z: depth,
+        persp
+      };
+    }
+
+    const lotusElements = [];
+
+    // Su halkaları
+    [
+      { cx: 0, cy: 4, rx: 58, ry: 22 },
+      { cx: -28, cy: 9, rx: 33, ry: 13 },
+      { cx: 30, cy: 11, rx: 35, ry: 14 }
+    ].forEach((ring) => {
+      const steps = 96;
+      for (let i = 0; i < steps; i++) {
+        const ang = (i / steps) * TAU;
+        const wx = ring.cx + Math.cos(ang) * ring.rx;
+        const wy = ring.cy + Math.sin(ang) * ring.ry;
+        const proj = projectLotus(wx, wy, -2.5);
+        lotusElements.push({
+          col: proj.col,
+          row: proj.row,
+          z: proj.z - 14,
+          rgb: [78, 102, 112],
+          kind: "water"
+        });
+      }
+    });
+
+    // Nilüfer yaprakları (Loş göl ışığına uyumlu, hafif ay ışığı kenar vurgulu)
+    const PADS = [
+      { cx: -33, cy: 8,  rx: 34, ry: 15, notchAng: -2.35 },
+      { cx:  35, cy: 10, rx: 36, ry: 16, notchAng: -0.65 },
+      { cx:   2, cy: 16, rx: 41, ry: 14, notchAng:  1.55 },
+      { cx: -48, cy: -3, rx: 23, ry: 10, notchAng:  0.80 }
+    ];
+
+    PADS.forEach((pad) => {
+      const rSteps = 24;
+      const aSteps = 82;
+      for (let ir = 1; ir <= rSteps; ir++) {
+        const rn = ir / rSteps;
+        for (let ia = 0; ia < aSteps; ia++) {
+          const ang = (ia / aSteps) * TAU;
+          let diff = Math.abs(((ang - pad.notchAng + Math.PI) % TAU) - Math.PI);
+          if (diff < 0.25 * (1 - rn * 0.25)) continue;
+
+          const waveEdge = 1.0 + 0.035 * Math.sin(ang * 7 + pad.cx);
+          const wx = pad.cx + Math.cos(ang) * pad.rx * rn * waveEdge;
+          const wy = pad.cy + Math.sin(ang) * pad.ry * rn * waveEdge;
+          const wz = -1.8 + 1.6 * smoothstep(0.84, 1.0, rn);
+
+          const proj = projectLotus(wx, wy, wz);
+
+          const primaryVein = Math.exp(-Math.pow(Math.sin(ang * 10) / 0.18, 2)) * smoothstep(0.08, 0.92, rn);
+          const forkedVein = Math.exp(-Math.pow(Math.sin(ang * 20 + 0.4) / 0.16, 2)) * smoothstep(0.55, 0.95, rn) * 0.65;
+          const veinVal = Math.max(primaryVein, forkedVein);
+          const rimCurl = smoothstep(0.85, 1.0, rn);
+          const moonGlint = smoothstep(0.2, -0.8, Math.cos(ang + 0.8)) * 0.20;
+
+          const padStops = [
+            [0.00, [10, 26, 24]],
+            [0.45, [26, 68, 52]],
+            [0.80, [64, 114, 78]],
+            [1.00, [142, 166, 134]]
+          ];
+          const toneVal = Math.min(1, 0.19 + 0.40 * rn + 0.27 * veinVal + 0.21 * rimCurl + moonGlint);
+          let rgb = multiStop(padStops, toneVal);
+          rgb = mixRGB(rgb, [152, 66, 86], rimCurl * 0.44);
+
+          lotusElements.push({
+            col: proj.col,
+            row: proj.row,
+            z: proj.z - 8,
+            rgb,
+            kind: "leaf"
+          });
+        }
+      }
+    });
+
+    // 5 Katmanlı Gerçekçi 3B Lotus: Aydan üzerine düşen ışık sayesinde genel sahneden parlak, ama aydan daha yumuşak
+    const LAYERS = [
+      { count: 11, len: 52, maxW: 19.5, openAng: 1.22, cup: 7.5, azShift: 0.00, layerIdx: 0 },
+      { count: 10, len: 48, maxW: 18.0, openAng: 0.94, cup: 8.5, azShift: 0.28, layerIdx: 1 },
+      { count: 9,  len: 43, maxW: 16.0, openAng: 0.66, cup: 9.2, azShift: 0.56, layerIdx: 2 },
+      { count: 6,  len: 37, maxW: 13.5, openAng: 0.40, cup: 8.2, azShift: 0.18, layerIdx: 3 },
+      { count: 5,  len: 29, maxW: 11.0, openAng: 0.18, cup: 6.5, azShift: 0.45, layerIdx: 4 }
+    ];
+
+    const LIGHT_DIR = (() => {
+      const v = [-0.48, 0.45, 0.75];
+      const l = Math.hypot(...v);
+      return [v[0] / l, v[1] / l, v[2] / l];
+    })();
+
+    LAYERS.forEach((lay) => {
+      for (let p = 0; p < lay.count; p++) {
+        const az = (p / lay.count) * TAU + lay.azShift;
+        const ca = Math.cos(az);
+        const sa = Math.sin(az);
+
+        const uSteps = 52;
+        const vSteps = 26;
+
+        for (let iu = 0; iu <= uSteps; iu++) {
+          const u = iu / uSteps;
+          const widthEnv = Math.sin(Math.PI * Math.pow(u, 0.75)) * (1 - 0.25 * Math.pow(u, 3.1));
+          const halfW = lay.maxW * widthEnv;
+
+          const bend = lay.openAng * smoothstep(0.0, 0.85, u) - 0.18 * smoothstep(0.72, 1.0, u);
+          const radial = 4.0 + lay.len * Math.sin(bend) * Math.pow(u, 0.90);
+          const height = lay.len * Math.cos(bend * 0.86) * Math.pow(u, 0.92);
+
+          for (let iv = -vSteps; iv <= vSteps; iv++) {
+            const v = iv / vSteps;
+            const boatCup = lay.cup * (1 - v * v) * Math.sin(Math.PI * u);
+            const midRidge = 1.8 * Math.exp(-Math.pow(v / 0.13, 2)) * Math.sin(Math.PI * u);
+            const microWave = 0.55 * Math.sin(u * 14 + p) * smoothstep(0.5, 1.0, Math.abs(v));
+
+            const lx = radial - boatCup * 0.45;
+            const ly = v * halfW;
+            const lz = height + boatCup * 0.55 + midRidge + microWave;
+
+            const wx = lx * ca - ly * sa;
+            const wy = lx * sa + ly * ca;
+            const wz = lz;
+
+            const proj = projectLotus(wx, wy, wz);
+
+            const nx = ca * Math.cos(bend) - sa * v * 0.55;
+            const ny = sa * Math.cos(bend) + ca * v * 0.55;
+            const nz = Math.sin(bend) + 0.35;
+            const nLen = Math.hypot(nx, ny, nz) || 1;
+            const moonDot = Math.max(0, (nx * LIGHT_DIR[0] + ny * LIGHT_DIR[1] + nz * LIGHT_DIR[2]) / nLen);
+
+            const midVein = Math.exp(-Math.pow(v / 0.058, 2));
+            const fanVeins = Math.exp(-Math.pow(Math.sin(Math.PI * (4.5 * v - 0.45 * Math.sin(3.0 * u) * v)) / 0.16, 2));
+            const fineVeins = Math.exp(-Math.pow(Math.sin(Math.PI * (9.5 * v + 0.3 * Math.cos(3.5 * u) * v)) / 0.18, 2));
+            const veinMask = Math.max(midVein, 0.68 * fanVeins, 0.38 * fineVeins) * smoothstep(0.06, 0.24, u) * smoothstep(1.0, 0.85, u);
+
+            const edgeGlow = Math.max(smoothstep(0.88, 1.0, u), smoothstep(0.84, 1.0, Math.abs(v)) * smoothstep(0.18, 0.58, u));
+
+            // Dengeli aydınlık lotus paleti: Sahneden parlak, aydan yumuşak
+            const baseCream  = [242, 218, 188];
+            const softPink   = [236, 156, 184];
+            const richPink   = [220, 76, 136];
+            const tipMagenta = [182, 32, 102];
+            const deepShade  = [76, 20, 48];
+
+            let petalCol = u < 0.34
+              ? mixRGB(baseCream, softPink, u / 0.34)
+              : (u < 0.76
+                  ? mixRGB(softPink, richPink, (u - 0.34) / 0.42)
+                  : mixRGB(richPink, tipMagenta, (u - 0.76) / 0.24));
+
+            // Aydan gelen ışık vurgusu (moonDot ile taç yaprakların üst ve sol-ön yüzleri daha aydınlık)
+            const lightFactor = 0.28 + 0.62 * moonDot + 0.15 * (lay.layerIdx / 4);
+            petalCol = mixRGB(deepShade, petalCol, Math.min(1, lightFactor));
+
+            petalCol = mixRGB(petalCol, [126, 26, 74], veinMask * 0.44 * (1 - moonDot * 0.4));
+            petalCol = mixRGB(petalCol, [244, 202, 220], veinMask * 0.32 * moonDot);
+            petalCol = mixRGB(petalCol, [246, 222, 232], edgeGlow * (0.44 + 0.44 * moonDot));
+
+            lotusElements.push({
+              col: proj.col,
+              row: proj.row,
+              z: proj.z,
+              rgb: petalCol,
+              kind: "petal"
+            });
+
+            if (lay.layerIdx <= 1 && iu % 3 === 0 && iv % 3 === 0 && wz > 6) {
+              const reflProj = projectLotus(wx, wy + 8, -wz * 0.62 - 3);
+              const reflFade = 0.30 * (1 - u * 0.4);
+              lotusElements.push({
+                col: reflProj.col + Math.sin(wz * 0.6) * 0.8,
+                row: reflProj.row,
+                z: -45,
+                rgb: [
+                  Math.round(petalCol[0] * reflFade),
+                  Math.round(petalCol[1] * reflFade * 0.85),
+                  Math.round(petalCol[2] * reflFade * 0.95)
+                ],
+                kind: "water"
+              });
+            }
+          }
+        }
+      }
+    });
+
+    // Altın tohum tablası & ercikler
+    for (let ir = 0; ir <= 8; ir++) {
+      const rn = ir / 8;
+      const cnt = Math.max(1, Math.round(rn * 28));
+      for (let ia = 0; ia < cnt; ia++) {
+        const ang = (ia / cnt) * TAU + rn;
+        const wx = Math.cos(ang) * rn * 9.0;
+        const wy = Math.sin(ang) * rn * 9.0;
+        const wz = 13 + (1 - rn * rn) * 3.0;
+        const proj = projectLotus(wx, wy, wz);
+        const isSeedDot = (ir % 3 === 0) && (ia % 2 === 0);
+        const podCol = isSeedDot ? [134, 72, 20] : mixRGB([198, 138, 36], [242, 210, 108], 1 - rn * 0.4);
+        lotusElements.push({
+          col: proj.col,
+          row: proj.row,
+          z: proj.z + 4,
+          rgb: podCol,
+          kind: "pollen"
+        });
+      }
+    }
+
+    for (let s = 0; s < 38; s++) {
+      const az = (s / 38) * TAU;
+      for (let t = 0; t <= 5; t++) {
+        const tn = t / 5;
+        const r = 10.0 + tn * 5.4;
+        const wx = Math.cos(az) * r;
+        const wy = Math.sin(az) * r;
+        const wz = 10 + tn * 8.2;
+        const proj = projectLotus(wx, wy, wz);
+        const col = mixRGB([218, 124, 32], [244, 218, 124], tn);
+        lotusElements.push({
+          col: proj.col,
+          row: proj.row,
+          z: proj.z + 3,
+          rgb: col,
+          kind: "pollen"
+        });
+      }
+    }
+
+    // Sazlıklar
+    const REED_SPECS = [
+      { x0: 10, y0: ROWS - 1, tipX: 6,  tipY: ROWS * 0.56, h: 1 },
+      { x0: 16, y0: ROWS - 1, tipX: 23, tipY: ROWS * 0.62, h: 1 },
+      { x0: 7,  y0: ROWS - 1, tipX: 16, tipY: ROWS * 0.70, h: 0 },
+      { x0: COLS - 10, y0: ROWS - 1, tipX: COLS - 6,  tipY: ROWS * 0.58, h: 1 },
+      { x0: COLS - 16, y0: ROWS - 1, tipX: COLS - 24, tipY: ROWS * 0.65, h: 0 }
+    ];
+
+    const reedElements = [];
+    REED_SPECS.forEach((rd, idx) => {
+      const steps = 100;
+      for (let i = 0; i <= steps; i++) {
+        const t = i / steps;
+        const cx = rd.x0 + (rd.tipX - rd.x0) * Math.pow(t, 1.15);
+        const cy = rd.y0 + (rd.tipY - rd.y0) * t;
+        const col = mixRGB([14, 30, 27], [50, 86, 66], t * 0.7);
+        reedElements.push({ col: cx, row: cy, rgb: col, phase: idx * 1.4, t, isTip: rd.h && t > 0.86 && t < 0.95 });
+      }
+    });
+
+    const sparkles = [];
+    for (let i = 0; i < 48; i++) {
+      const nearFlower = i < 20;
+      const c = nearFlower
+        ? LOTUS_CX + (rng() - 0.5) * 76
+        : rng() * COLS;
+      const r = nearFlower
+        ? LOTUS_CY + (rng() - 0.65) * 56
+        : rng() * (ROWS * 0.90);
+      sparkles.push({
+        c: Math.floor(c),
+        r: Math.floor(r),
+        phase: rng() * TAU,
+        speed: 1.5 + rng() * 2.1,
+        reach: 1 + Math.floor(rng() * 2)
+      });
+    }
+
+    const cellR = new Uint8Array(COLS * ROWS);
+    const cellG = new Uint8Array(COLS * ROWS);
+    const cellB = new Uint8Array(COLS * ROWS);
+    const cellZ = new Float32Array(COLS * ROWS);
+    const cellKind = new Uint8Array(COLS * ROWS);
+
+    const bloomCanvas = document.createElement("canvas");
+    bloomCanvas.width = 170;
+    bloomCanvas.height = 302;
+    const blCtx = bloomCanvas.getContext("2d");
+
+    const INSTANT_OPEN_DURATION = 1.1;
+    let startTime = performance.now();
+
+    function render(now) {
+      const elapsed = (now - startTime) / 1000;
+      const openProgress = easeOutQuart(Math.min(1, elapsed / INSTANT_OPEN_DURATION));
+
+      const driftX = Math.sin(elapsed * 0.42) * 2.4 + Math.cos(elapsed * 0.23) * 1.1;
+      const driftY = Math.sin(elapsed * 0.34 + 0.8) * 1.1;
+
+      for (let r = 0; r < ROWS; r++) {
+        const isWater = r >= HORIZON_Y;
+        const wy = isWater ? (r - HORIZON_Y) / (ROWS - HORIZON_Y) : 0;
+
+        for (let c = 0; c < COLS; c++) {
+          const idx = r * COLS + c;
+          const p = idx * 4;
+          let rr = bgData[p];
+          let gg = bgData[p + 1];
+          let bb = bgData[p + 2];
+
+          if (isWater && bgKind[idx] === 2) {
+            const shimmerBoost = 0.86 + 0.22 * Math.sin(elapsed * 1.4 - wy * 16.0 + c * 0.14);
+            rr = Math.min(255, Math.round(rr * shimmerBoost));
+            gg = Math.min(255, Math.round(gg * shimmerBoost));
+            bb = Math.min(255, Math.round(bb * shimmerBoost));
+          }
+
+          cellR[idx] = rr;
+          cellG[idx] = gg;
+          cellB[idx] = bb;
+          cellZ[idx] = -9999;
+          const bk = bgKind[idx];
+          cellKind[idx] = bk === 1 ? 5 : (bk === 2 ? 4 : (bk === 3 ? 7 : 0));
+        }
+      }
+
+      const expand = 0.35 + 0.65 * openProgress;
+      const fade = Math.min(1, openProgress * 1.4);
+
+      for (let i = 0; i < lotusElements.length; i++) {
+        const el = lotusElements[i];
+        const floatFactor = el.kind === "petal" || el.kind === "pollen" ? 1.0 : 0.72;
+        const col = Math.round(LOTUS_CX + (el.col - LOTUS_CX) * expand + driftX * floatFactor);
+        const row = Math.round(LOTUS_CY + (el.row - LOTUS_CY) * expand + driftY * floatFactor);
+
+        if (col < 0 || col >= COLS || row < 0 || row >= ROWS) continue;
+        const idx = row * COLS + col;
+        if (el.z >= cellZ[idx]) {
+          cellZ[idx] = el.z;
+          if (el.kind === "water") {
+            cellR[idx] = Math.min(255, cellR[idx] + Math.round(el.rgb[0] * fade));
+            cellG[idx] = Math.min(255, cellG[idx] + Math.round(el.rgb[1] * fade));
+            cellB[idx] = Math.min(255, cellB[idx] + Math.round(el.rgb[2] * fade));
+            cellKind[idx] = 4;
+          } else {
+            cellR[idx] = Math.round(el.rgb[0] * fade);
+            cellG[idx] = Math.round(el.rgb[1] * fade);
+            cellB[idx] = Math.round(el.rgb[2] * fade);
+            cellKind[idx] = el.kind === "petal" ? 1 : (el.kind === "pollen" ? 2 : 3);
+          }
+        }
+      }
+
+      for (let i = 0; i < reedElements.length; i++) {
+        const rd = reedElements[i];
+        const wind = Math.sin(elapsed * 0.85 + rd.phase) * 1.4 * rd.t * rd.t;
+        const cc = Math.round(rd.col + wind);
+        const rr = Math.round(rd.row);
+        if (cc >= 0 && cc < COLS && rr >= 0 && rr < ROWS) {
+          const idx = rr * COLS + cc;
+          if (rd.isTip) {
+            cellR[idx] = 76;
+            cellG[idx] = 56;
+            cellB[idx] = 48;
+          } else {
+            cellR[idx] = rd.rgb[0];
+            cellG[idx] = rd.rgb[1];
+            cellB[idx] = rd.rgb[2];
+          }
+          cellKind[idx] = 7;
+        }
+      }
+
+      for (let s = 0; s < sparkles.length; s++) {
+        const sp = sparkles[s];
+        const twinkle = Math.pow(0.5 + 0.5 * Math.sin(elapsed * sp.speed + sp.phase), 4.0);
+        if (twinkle < 0.09) continue;
+
+        const arm = Math.max(1, Math.round(sp.reach * twinkle));
+        for (let k = -arm; k <= arm; k++) {
+          const falloff = twinkle * 0.80 * (1 - Math.abs(k) / (arm + 1));
+          const pts = [[sp.c + k, sp.r], [sp.c, sp.r + k]];
+          for (const [cc, rr] of pts) {
+            if (cc >= 0 && cc < COLS && rr >= 0 && rr < ROWS) {
+              const idx = rr * COLS + cc;
+              cellR[idx] = Math.min(255, cellR[idx] + Math.round(235 * falloff));
+              cellG[idx] = Math.min(255, cellG[idx] + Math.round(215 * falloff));
+              cellB[idx] = Math.min(255, cellB[idx] + Math.round(212 * falloff));
+              if (falloff > 0.28) cellKind[idx] = 6;
+            }
+          }
+        }
+      }
+
+      ctx.fillStyle = "#000000";
+      ctx.fillRect(0, 0, W, H);
+
+      ctx.font = `bold ${CELL_H}px Consolas, "JetBrains Mono", monospace`;
+      ctx.textAlign = "center";
+      ctx.textBaseline = "middle";
+
+      let letterCount = 0;
+      for (let r = 0; r < ROWS; r++) {
+        const py = r * CELL_H;
+        for (let c = 0; c < COLS; c++) {
+          const idx = r * COLS + c;
+          const cr = cellR[idx];
+          const cg = cellG[idx];
+          const cb = cellB[idx];
+          const peak = Math.max(cr, cg, cb);
+          if (peak < 9) continue;
+
+          const px = c * CELL_W;
+          const k = cellKind[idx];
+
+          // Orta karar hücre dolgusu (0.34) ve dengeli harf parlaklığı (1.14)
+          ctx.fillStyle = `rgb(${Math.round(cr * 0.34)},${Math.round(cg * 0.34)},${Math.round(cb * 0.34)})`;
+          ctx.fillRect(px, py, CELL_W, CELL_H);
+
+          const word = KIND_WORDS[k] || WORDS.petal;
+          const ch = word[(c + 5 * r) % word.length];
+
+          const fr = Math.min(255, Math.round(cr * 1.14));
+          const fg = Math.min(255, Math.round(cg * 1.14));
+          const fb = Math.min(255, Math.round(cb * 1.14));
+          ctx.fillStyle = `rgb(${fr},${fg},${fb})`;
+          ctx.fillText(ch, px + CELL_W * 0.5, py + CELL_H * 0.54);
+          letterCount++;
+        }
+      }
+
+      // Tam orta karar Bloom parıltısı (0.24)
+      blCtx.clearRect(0, 0, 170, 302);
+      blCtx.drawImage(canvas, 0, 0, 170, 302);
+
+      ctx.save();
+      ctx.globalCompositeOperation = "lighter";
+      ctx.globalAlpha = 0.24;
+      ctx.drawImage(bloomCanvas, 0, 0, W, H);
+      ctx.restore();
+
+      const hudX = 34;
+      const hudBottom = H - 34;
+      ctx.textAlign = "left";
+      ctx.textBaseline = "bottom";
+      ctx.font = '14px Consolas, "JetBrains Mono", monospace';
+      ctx.fillStyle = "rgb(120, 106, 114)";
+      ctx.fillText(`letters ${letterCount.toLocaleString("en-US")}`, hudX, hudBottom);
+      ctx.fillText(`bloom ${Math.round(openProgress * 100)}%   moonlight 78%`, hudX, hudBottom - 20);
+      ctx.fillStyle = "rgb(212, 212, 218)";
+      ctx.fillText("diamondart.dev", hudX, hudBottom - 40);
+
+      requestAnimationFrame(render);
+    }
+
+    document.getElementById("replay").addEventListener("click", () => {
+      startTime = performance.now();
+    });
+
+    document.getElementById("save").addEventListener("click", () => {
+      const link = document.createElement("a");
+      link.download = "ay-isiginda-gol-lotusu.png";
+      link.href = canvas.toDataURL("image/png");
+      link.click();
+    });
+
+    requestAnimationFrame(render);
+  </script>
+</body>
+</html>
